@@ -23,15 +23,8 @@ TOKEN = os.getenv("BOT_TOKEN")
 # IDENTITY CONSTANTS
 # =========================
 
-# Твой личный Telegram ID
 OWNER_ID = 6522216599
-
-# ID чата/канала, от имени которого ты пишешь в группе.
-# ВАЖНО: Telegram отдаёт sender_chat.id с префиксом -100 для супергрупп/каналов.
 OWNER_SENDER_CHAT_ID = -1002979939566
-
-# Анонимайзер Telegram (GroupAnonymousBot). Его ID приходит в from_user,
-# когда админ пишет от имени группы. Мы НЕ должны считать его владельцем.
 ANONYMOUS_BOT_ID = 1087968824
 
 DB = "smyslovsky.db"
@@ -117,7 +110,6 @@ def norm(s):
 # =========================
 
 def actor_id(m: Message) -> int:
-    """Кто реально пишет: пользователь (не анонимайзер) или sender_chat."""
     if m.sender_chat:
         return m.sender_chat.id
     if m.from_user and m.from_user.id != ANONYMOUS_BOT_ID:
@@ -126,7 +118,6 @@ def actor_id(m: Message) -> int:
 
 
 def is_owner(m: Message) -> bool:
-    """Владелец — либо личный аккаунт, либо sender_chat владельца."""
     if m.from_user and m.from_user.id == OWNER_ID:
         return True
     if m.sender_chat and m.sender_chat.id == OWNER_SENDER_CHAT_ID:
@@ -309,7 +300,6 @@ async def approval_callback(call: CallbackQuery):
 # =========================
 
 def get_target(m: Message):
-    """ID того, на кого реплай: пользователь (не анонимайзер) или sender_chat."""
     if not m.reply_to_message:
         return None
     r = m.reply_to_message
@@ -591,7 +581,6 @@ async def moderation(m: Message) -> bool:
         duration = parse_duration(" ".join(parts[1:]))
         reason = "\n".join(lines[1:]).strip() or "Причина не указана"
 
-        # защита владельца
         if target == OWNER_ID or target == OWNER_SENDER_CHAT_ID:
             await m.reply("Владельца наказывать нельзя.")
             return True
@@ -819,14 +808,33 @@ async def auto_reply(m: Message) -> bool:
     if not m.text:
         return False
 
-    with connect() as db:
-        row = db.execute(
-            "SELECT answer FROM replies WHERE phrase=?",
-            (norm(m.text),)
-        ).fetchone()
+    text = norm(m.text)
 
-    if row:
-        await m.answer(row["answer"])
+    with connect() as db:
+        rows = db.execute(
+            "SELECT phrase, answer FROM replies"
+        ).fetchall()
+
+    if not rows:
+        return False
+
+    # 1. точное совпадение
+    for r in rows:
+        if norm(r["phrase"]) == text:
+            await m.answer(r["answer"])
+            return True
+
+    # 2. вхождение (самая длинная фраза первой)
+    matched = None
+    matched_len = 0
+    for r in rows:
+        p = norm(r["phrase"])
+        if p and p in text and len(p) > matched_len:
+            matched = r
+            matched_len = len(p)
+
+    if matched:
+        await m.answer(matched["answer"])
         return True
 
     return False
@@ -954,9 +962,7 @@ async def all_messages(m: Message):
 
         await check_filters(m)
 
-    if is_owner(m):
-        return
-
+    # АВТООТВЕТЫ — для всех, включая владельца
     await auto_reply(m)
 
 

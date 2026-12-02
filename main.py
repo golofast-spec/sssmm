@@ -19,10 +19,6 @@ load_dotenv()
 
 TOKEN = os.getenv("BOT_TOKEN")
 
-# =========================
-# IDENTITY CONSTANTS
-# =========================
-
 OWNER_ID = 6522216599
 OWNER_SENDER_CHAT_ID = -1002979939566
 ANONYMOUS_BOT_ID = 1087968824
@@ -231,12 +227,24 @@ async def bot_added(event: ChatMemberUpdated):
         return
 
     with connect() as db:
+        # если чат уже одобрен — не сбрасываем approved
+        existing = db.execute(
+            "SELECT approved FROM chats WHERE chat_id=?",
+            (event.chat.id,)
+        ).fetchone()
+
+        approved = existing["approved"] if existing else 0
+
         db.execute(
             """INSERT OR REPLACE INTO chats
             (chat_id,title,approved)
-            VALUES(?,?,0)""",
-            (event.chat.id, event.chat.title or "Без названия")
+            VALUES(?,?,?)""",
+            (event.chat.id, event.chat.title or "Без названия", approved)
         )
+
+    # если уже одобрен — не шлём заявку
+    if existing and existing["approved"]:
+        return
 
     keyboard = InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(
@@ -540,7 +548,7 @@ async def moderation(m: Message) -> bool:
             await m.reply("Не удалось снять права.")
         return True
 
-    # ---- ВАРНЫ (просмотр) ----
+    # ---- ВАРНЫ ----
     if command == "варны":
         if not target:
             await m.reply("Ответь на сообщение пользователя.")
@@ -558,7 +566,7 @@ async def moderation(m: Message) -> bool:
         )
         return True
 
-    # ---- СНЯТЬ ВАРНЫ ----
+    # ---- СНЯТЬ ----
     if command == "снять":
         if not target:
             await m.reply("Ответь на сообщение пользователя.")
@@ -797,6 +805,33 @@ async def owner_private(m: Message) -> bool:
             await m.answer("ID должен быть числом.")
         return True
 
+    # НОВОЕ: одобрить чат вручную по ID
+    if first == "одобрить чат":
+        if len(lines) < 2:
+            await m.answer("Формат:\nОдобрить чат\n<ID чата>")
+            return True
+        try:
+            chat_id = int(lines[1])
+        except ValueError:
+            await m.answer("ID должен быть числом.")
+            return True
+
+        try:
+            chat = await bot.get_chat(chat_id)
+            title = chat.title or chat.username or str(chat_id)
+        except Exception:
+            title = str(chat_id)
+
+        with connect() as db:
+            db.execute(
+                """INSERT OR REPLACE INTO chats
+                (chat_id,title,approved) VALUES(?,?,1)""",
+                (chat_id, title)
+            )
+
+        await m.answer(f"✅ Чат {title} ({chat_id}) одобрен вручную.")
+        return True
+
     return False
 
 
@@ -821,7 +856,7 @@ async def auto_reply(m: Message) -> bool:
     # 1. точное совпадение
     for r in rows:
         if norm(r["phrase"]) == text:
-            await m.answer(r["answer"])
+            await m.reply(r["answer"])  # реплай на сообщение
             return True
 
     # 2. вхождение (самая длинная фраза первой)
@@ -834,7 +869,7 @@ async def auto_reply(m: Message) -> bool:
             matched_len = len(p)
 
     if matched:
-        await m.answer(matched["answer"])
+        await m.reply(matched["answer"])  # реплай на сообщение
         return True
 
     return False
@@ -962,7 +997,7 @@ async def all_messages(m: Message):
 
         await check_filters(m)
 
-    # АВТООТВЕТЫ — для всех, включая владельца
+    # АВТООТВЕТЫ — реплаем, для всех (включая владельца)
     await auto_reply(m)
 
 

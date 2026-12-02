@@ -18,8 +18,22 @@ from aiogram.enums import ChatType
 load_dotenv()
 
 TOKEN = os.getenv("BOT_TOKEN")
+
+# =========================
+# IDENTITY CONSTANTS
+# =========================
+
+# Твой личный Telegram ID
 OWNER_ID = 6522216599
-OWNER_SENDER_CHAT_ID = 2979939566
+
+# ID чата/канала, от имени которого ты пишешь в группе.
+# ВАЖНО: Telegram отдаёт sender_chat.id с префиксом -100 для супергрупп/каналов.
+OWNER_SENDER_CHAT_ID = -1002979939566
+
+# Анонимайзер Telegram (GroupAnonymousBot). Его ID приходит в from_user,
+# когда админ пишет от имени группы. Мы НЕ должны считать его владельцем.
+ANONYMOUS_BOT_ID = 1087968824
+
 DB = "smyslovsky.db"
 
 logging.basicConfig(level=logging.INFO)
@@ -102,16 +116,17 @@ def norm(s):
 # IDENTITY HELPERS
 # =========================
 
-def actor_id(m: Message):
-    """Кто пишет: пользователь или канал/чат (sender_chat)."""
-    if m.from_user:
-        return m.from_user.id
+def actor_id(m: Message) -> int:
+    """Кто реально пишет: пользователь (не анонимайзер) или sender_chat."""
     if m.sender_chat:
         return m.sender_chat.id
+    if m.from_user and m.from_user.id != ANONYMOUS_BOT_ID:
+        return m.from_user.id
     return 0
 
 
 def is_owner(m: Message) -> bool:
+    """Владелец — либо личный аккаунт, либо sender_chat владельца."""
     if m.from_user and m.from_user.id == OWNER_ID:
         return True
     if m.sender_chat and m.sender_chat.id == OWNER_SENDER_CHAT_ID:
@@ -151,18 +166,6 @@ def log_action(chat_id, user_id, action, reason):
             VALUES(?,?,?,?,?)""",
             (chat_id, user_id, action, reason, int(time.time()))
         )
-
-
-def display_name_from_message(m: Message) -> str:
-    """Имя автора сообщения (для реплая)."""
-    if m.from_user:
-        u = m.from_user
-        if u.username:
-            return f"@{u.username}"
-        return u.full_name
-    if m.sender_chat:
-        return m.sender_chat.title or f"chat {m.sender_chat.id}"
-    return "пользователь"
 
 
 async def display_name_by_id(chat_id: int, user_id: int) -> str:
@@ -306,14 +309,14 @@ async def approval_callback(call: CallbackQuery):
 # =========================
 
 def get_target(m: Message):
-    """ID того, на кого реплай: пользователь или канал/чат."""
+    """ID того, на кого реплай: пользователь (не анонимайзер) или sender_chat."""
     if not m.reply_to_message:
         return None
     r = m.reply_to_message
-    if r.from_user:
-        return r.from_user.id
     if r.sender_chat:
         return r.sender_chat.id
+    if r.from_user and r.from_user.id != ANONYMOUS_BOT_ID:
+        return r.from_user.id
     return None
 
 
@@ -588,7 +591,7 @@ async def moderation(m: Message) -> bool:
         duration = parse_duration(" ".join(parts[1:]))
         reason = "\n".join(lines[1:]).strip() or "Причина не указана"
 
-        # защита от наказания владельца
+        # защита владельца
         if target == OWNER_ID or target == OWNER_SENDER_CHAT_ID:
             await m.reply("Владельца наказывать нельзя.")
             return True
@@ -632,9 +635,7 @@ async def moderation(m: Message) -> bool:
 
             elif command == "бан":
                 await bot.ban_chat_member(m.chat.id, target)
-                await m.reply(
-                    f"⛔ {who} забанен.\nПричина: {reason}"
-                )
+                await m.reply(f"⛔ {who} забанен.\nПричина: {reason}")
 
             elif command == "разбан":
                 await bot.unban_chat_member(m.chat.id, target)
@@ -643,9 +644,7 @@ async def moderation(m: Message) -> bool:
             elif command == "кик":
                 await bot.ban_chat_member(m.chat.id, target)
                 await bot.unban_chat_member(m.chat.id, target)
-                await m.reply(
-                    f"👢 {who} выкинут из чата.\nПричина: {reason}"
-                )
+                await m.reply(f"👢 {who} выкинут из чата.\nПричина: {reason}")
 
             elif command == "варн":
                 with connect() as db:
@@ -673,7 +672,7 @@ async def moderation(m: Message) -> bool:
 
 
 # =========================
-# PERSONAL AND GLOBAL FILTERS
+# FILTERS
 # =========================
 
 async def check_filters(m: Message):
